@@ -32,8 +32,65 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK (API 35)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Locate the pre-installed Android SDK on GitHub runners, or create one
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+          echo "Using Android SDK root: $SDK_ROOT"
+
+          # Find existing sdkmanager binary, or download official Google cmdline-tools
+          SDKMANAGER=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            FOUND="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$FOUND" ]; then
+              chmod +x "$FOUND"
+              SDKMANAGER="$FOUND"
+            fi
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Downloading Android command-line tools..."
+            TMP_ZIP="/tmp/cmdline-tools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            rm -rf "$SDK_ROOT/cmdline-tools/tmp_extract" "$SDK_ROOT/cmdline-tools/latest"
+            unzip -q "$TMP_ZIP" -d "$SDK_ROOT/cmdline-tools/tmp_extract"
+            mv "$SDK_ROOT/cmdline-tools/tmp_extract/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$SDK_ROOT/cmdline-tools/tmp_extract" "$TMP_ZIP"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            chmod +x "$SDKMANAGER"
+          fi
+
+          # Export SDK paths for all subsequent steps
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          # Accept all Android SDK licenses non-interactively
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+
+          # Install exact SDK packages required by Capacitor 7.6.0 (compileSdk 35)
+          echo "Installing platform-tools, platforms;android-35, and build-tools;35.0.0..."
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+          SDK_EXIT=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$SDK_EXIT" -ne 0 ]; then
+            echo "sdkmanager failed with exit code $SDK_EXIT"
+            exit "$SDK_EXIT"
+          fi
+
+          echo "Android SDK ready!"
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
@@ -56,13 +113,20 @@ jobs:
       - name: Sync web build into Android project
         run: npx cap sync android
 
-      - name: Configure Android hardware acceleration and icons
+      - name: Configure Android SDK path, hardware acceleration, and icons
+        shell: bash
         run: |
+          set -euo pipefail
+
+          # Always point Gradle explicitly to ANDROID_HOME
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+
           # Ensure hardware acceleration is enabled for smooth WebGL 3D rendering
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ] && ! grep -q "android:hardwareAccelerated" "$MANIFEST"; then
             sed -i 's/<application /<application android:hardwareAccelerated="true" /' "$MANIFEST"
           fi
+
           # Update launcher icon mipmaps from our 512px PNG icon if Pillow is available
           if [ -f "public/pwa-512x512.png" ]; then
             python3 - <<'PY' || echo "Skipping optional icon resize"
@@ -95,7 +159,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Rename APK output
         run: cp android/app/build/outputs/apk/debug/app-debug.apk CHAOS-PLANET-debug.apk
