@@ -1,0 +1,114 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build CHAOS PLANET APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Type-check project (zero errors gate)
+        run: npm run lint
+
+      - name: Build production web app
+        run: npm run build
+
+      - name: Remove unused reference attachments from APK bundle
+        run: rm -rf dist/assets/aistudio
+
+      - name: Add Android platform via Capacitor
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Sync web build into Android project
+        run: npx cap sync android
+
+      - name: Configure Android hardware acceleration and icons
+        run: |
+          # Ensure hardware acceleration is enabled for smooth WebGL 3D rendering
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "android:hardwareAccelerated" "$MANIFEST"; then
+            sed -i 's/<application /<application android:hardwareAccelerated="true" /' "$MANIFEST"
+          fi
+          # Update launcher icon mipmaps from our 512px PNG icon if Pillow is available
+          if [ -f "public/pwa-512x512.png" ]; then
+            python3 - <<'PY' || echo "Skipping optional icon resize"
+          import os, subprocess, sys
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "Pillow"])
+              from PIL import Image
+          src = Image.open("public/pwa-512x512.png").convert("RGBA")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          for folder, px in sizes.items():
+              out_dir = os.path.join("android/app/src/main/res", folder)
+              if os.path.isdir(out_dir):
+                  resized = src.resize((px, px), Image.LANCZOS)
+                  resized.save(os.path.join(out_dir, "ic_launcher.png"))
+                  resized.save(os.path.join(out_dir, "ic_launcher_round.png"))
+                  resized.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+          print("Generated Android launcher icons successfully.")
+          PY
+          fi
+
+      - name: Build Debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK output
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk CHAOS-PLANET-debug.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CHAOS-PLANET-APK
+          path: CHAOS-PLANET-debug.apk
+          retention-days: 30
+
+      - name: Attach APK to GitHub Release (on version tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: CHAOS-PLANET-debug.apk

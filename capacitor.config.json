@@ -1,0 +1,14 @@
+{
+  "appId": "com.chaosplanet.game",
+  "appName": "CHAOS PLANET",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#1E3A8A",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "CHAOS PLANET",
+  "description": "Every Round Is a New Disaster! Playable 3D floating-island obstacle course prototype with responsive physics, character customization, dynamic weather, and mobile touch controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
